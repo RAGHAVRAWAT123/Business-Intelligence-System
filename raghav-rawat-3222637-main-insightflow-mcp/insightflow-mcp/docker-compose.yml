@@ -1,0 +1,79 @@
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DOCKER_POSTGRES_PASSWORD:?Set DOCKER_POSTGRES_PASSWORD}
+      POSTGRES_DB: insightflow
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "pg_isready -U postgres -d insightflow"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: insightflow-mcp:local
+    init: true
+    env_file:
+      - .env
+    environment:
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      MEMORY_DB_HOST: postgres
+      MEMORY_DB_PORT: "5432"
+      DB_SSLMODE: disable
+      MEMORY_DB_SSLMODE: disable
+      AGENT_TOOL_MODE: mcp
+      
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8001:8000"
+      - "127.0.0.1:8502:8501"
+    volumes:
+      - embedding_cache:/home/app/.cache/huggingface
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5).close()"
+      interval: 10s
+      timeout: 6s
+      retries: 6
+      start_period: 120s
+
+  frontend:
+    image: insightflow-mcp:local
+    init: true
+    # Loopback is required by the existing UI transport and local-memory policy.
+    network_mode: "service:backend"
+    depends_on:
+      backend:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      UI_BACKEND_URL: http://127.0.0.1:8000
+    command:
+      - python
+      - -m
+      - streamlit
+      - run
+      - frontend/streamlit_app.py
+      - --server.address=0.0.0.0
+      - --server.port=8501
+      - --server.headless=true
+      - --browser.gatherUsageStats=false
+
+volumes:
+  embedding_cache:
+  postgres_data:
